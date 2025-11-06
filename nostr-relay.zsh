@@ -21,7 +21,7 @@ nostr-relay-widget() {
   # If a relay was selected, insert it at cursor
   if [[ -n "$selected" ]]; then
     LBUFFER="${LBUFFER}${selected}"
-    zle reset-prompt
+    zle redisplay
   fi
 }
 
