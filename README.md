@@ -2,7 +2,8 @@
 
 Fast fuzzy-finding for Nostr relays. Press **Ctrl-N** to select relays from 700+ cached options.
 
-![Demo](demo.gif)
+![demo](https://github.com/user-attachments/assets/ce403731-6055-4b33-9617-63e3cc87b021)
+
 
 ## Install
 
