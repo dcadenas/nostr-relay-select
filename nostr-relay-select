@@ -1,0 +1,204 @@
+#!/bin/bash
+
+# nostr-relay-select - Fetch and cache Nostr relays for fuzzy selection
+# Usage:
+#   nostr-relay-select           # Output all relays (fetches if cache is stale)
+#   nostr-relay-select --refresh # Force refresh from API
+#   nostr-relay-select --select  # Interactive fzf selection
+
+set -euo pipefail
+
+# Configuration
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/nostr-relays"
+CACHE_FILE="$CACHE_DIR/list.json"
+API_URL="https://api.nostr.watch/v1/online"
+CACHE_TTL="${NOSTR_RELAY_CACHE_TTL:-3600}"  # Default: 1 hour (in seconds)
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Ensure cache directory exists
+mkdir -p "$CACHE_DIR"
+
+# Function to check if cache is fresh
+is_cache_fresh() {
+    if [[ ! -f "$CACHE_FILE" ]]; then
+        return 1
+    fi
+
+    local cache_age
+    cache_age=$(($(date +%s) - $(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null)))
+
+    if [[ $cache_age -lt $CACHE_TTL ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# Function to fetch relays from API
+fetch_relays() {
+    echo -e "${YELLOW}Fetching relay list from nostr.watch...${NC}" >&2
+
+    if ! command -v curl &> /dev/null; then
+        echo -e "${RED}Error: curl is not installed${NC}" >&2
+        exit 1
+    fi
+
+    local temp_file="${CACHE_FILE}.tmp"
+
+    if curl -sf -o "$temp_file" "$API_URL"; then
+        mv "$temp_file" "$CACHE_FILE"
+        echo -e "${GREEN}Successfully fetched $(jq -r '. | length' "$CACHE_FILE") relays${NC}" >&2
+        return 0
+    else
+        rm -f "$temp_file"
+        echo -e "${RED}Error: Failed to fetch relays from API${NC}" >&2
+        return 1
+    fi
+}
+
+# Function to list relays from cache
+list_relays() {
+    if [[ ! -f "$CACHE_FILE" ]]; then
+        echo -e "${RED}Error: No cached relay list found. Fetching...${NC}" >&2
+        fetch_relays || exit 1
+    fi
+
+    if ! command -v jq &> /dev/null; then
+        echo -e "${RED}Error: jq is not installed${NC}" >&2
+        exit 1
+    fi
+
+    jq -r '.[]' "$CACHE_FILE"
+}
+
+# Function to show cache info
+cache_info() {
+    if [[ -f "$CACHE_FILE" ]]; then
+        local cache_age
+        cache_age=$(($(date +%s) - $(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null)))
+        local relay_count
+        relay_count=$(jq -r '. | length' "$CACHE_FILE")
+
+        echo "Cache file: $CACHE_FILE"
+        echo "Relays cached: $relay_count"
+        echo "Cache age: ${cache_age}s (TTL: ${CACHE_TTL}s)"
+
+        if is_cache_fresh; then
+            echo -e "Status: ${GREEN}Fresh${NC}"
+        else
+            echo -e "Status: ${YELLOW}Stale${NC}"
+        fi
+    else
+        echo "No cache file found"
+    fi
+}
+
+# Function for interactive selection with fzf
+select_relay() {
+    if ! command -v fzf &> /dev/null; then
+        echo -e "${RED}Error: fzf is not installed${NC}" >&2
+        echo "Install with: sudo pacman -S fzf  (or your package manager)" >&2
+        exit 1
+    fi
+
+    list_relays | fzf \
+        --multi \
+        --height=50% \
+        --border \
+        --prompt='Select Nostr Relay(s): ' \
+        --preview='echo {}' \
+        --preview-window=down:3:wrap \
+        --bind='ctrl-r:reload(nostr-relay-select --refresh > /dev/null 2>&1 && nostr-relay-select)' \
+        --header='Tab: select multiple | Ctrl-R: refresh | Enter: confirm' \
+        | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Main logic
+main() {
+    local force_refresh=0
+    local mode="list"
+
+    # Parse arguments
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --refresh|-r)
+                force_refresh=1
+                shift
+                ;;
+            --select|-s)
+                mode="select"
+                shift
+                ;;
+            --info|-i)
+                mode="info"
+                shift
+                ;;
+            --help|-h)
+                cat << EOF
+nostr-relay-select - Fetch and cache Nostr relays for fuzzy selection
+
+Usage:
+  nostr-relay-select              List all cached relays
+  nostr-relay-select --refresh    Force refresh from API
+  nostr-relay-select --select     Interactive fzf selection
+  nostr-relay-select --info       Show cache information
+
+Environment Variables:
+  NOSTR_RELAY_CACHE_TTL          Cache TTL in seconds (default: 3600)
+
+Examples:
+  # Pipe to your command
+  nostr-relay-select | grep wss://relay.damus.io
+
+  # Interactive selection
+  nostr-relay-select --select
+
+  # Use with command substitution
+  my-command \$(nostr-relay-select --select)
+
+  # Force refresh then select
+  nostr-relay-select --refresh --select
+EOF
+                exit 0
+                ;;
+            *)
+                echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+                echo "Use --help for usage information" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    # Force refresh if requested
+    if [[ $force_refresh -eq 1 ]]; then
+        fetch_relays || exit 1
+    fi
+
+    # Check cache freshness and refresh if needed (unless just listing info)
+    if [[ $mode != "info" ]] && ! is_cache_fresh; then
+        echo -e "${YELLOW}Cache is stale, refreshing...${NC}" >&2
+        fetch_relays || {
+            echo -e "${YELLOW}Using stale cache due to fetch failure${NC}" >&2
+        }
+    fi
+
+    # Execute mode
+    case $mode in
+        list)
+            list_relays
+            ;;
+        select)
+            select_relay
+            ;;
+        info)
+            cache_info
+            ;;
+    esac
+}
+
+main "$@"
